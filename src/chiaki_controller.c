@@ -378,6 +378,7 @@ static void print_usage(const char *prog) {
            "  -i, --interface <name>   Network interface for PS5 discovery (e.g. eth0, or $CHIAKI_INTERFACE)\n"
            "  -v, --verbose            Enable verbose chiaki-lib logging\n"
            "  -t, --test-rumble        Pulse controller rumble for 300ms on startup and exit\n"
+           "  -n, --no-rumble          Disable rumble output (useful if a 2.4GHz dongle stalls on HID OUT)\n"
            "      --help               Show this help\n",
            prog, DEFAULT_CONFIG_PATH);
 }
@@ -393,18 +394,20 @@ int main(int argc, char *argv[]) {
     const char *iface_opt = getenv("CHIAKI_INTERFACE");
     bool verbose = false;
     bool test_rumble = false;
+    bool no_rumble = false;
 
     static struct option long_opts[] = {
         { "config", required_argument, 0, 'c' },
         { "interface", required_argument, 0, 'i' },
         { "verbose", no_argument, 0, 'v' },
         { "test-rumble", no_argument, 0, 't' },
+        { "no-rumble", no_argument, 0, 'n' },
         { "help", no_argument, 0, 'h' },
         { 0, 0, 0, 0 }
     };
 
     int opt;
-    while ((opt = getopt_long(argc, argv, "c:i:vth", long_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "c:i:vtnh", long_opts, NULL)) != -1) {
         switch (opt) {
             case 'c':
                 config_path = optarg;
@@ -417,6 +420,9 @@ int main(int argc, char *argv[]) {
                 break;
             case 't':
                 test_rumble = true;
+                break;
+            case 'n':
+                no_rumble = true;
                 break;
             default:
                 print_usage(argv[0]);
@@ -466,6 +472,16 @@ int main(int argc, char *argv[]) {
             return 1;
         }
     }
+
+    // Avoid queuing 1000Hz+ motion/button events; we read the latest state directly
+    SDL_EventState(SDL_JOYAXISMOTION, SDL_IGNORE);
+    SDL_EventState(SDL_JOYBALLMOTION, SDL_IGNORE);
+    SDL_EventState(SDL_JOYHATMOTION, SDL_IGNORE);
+    SDL_EventState(SDL_JOYBUTTONDOWN, SDL_IGNORE);
+    SDL_EventState(SDL_JOYBUTTONUP, SDL_IGNORE);
+    SDL_EventState(SDL_CONTROLLERAXISMOTION, SDL_IGNORE);
+    SDL_EventState(SDL_CONTROLLERBUTTONDOWN, SDL_IGNORE);
+    SDL_EventState(SDL_CONTROLLERBUTTONUP, SDL_IGNORE);
 
     if (access("/data/gamecontrollerdb.txt", R_OK) == 0) {
         int added = SDL_GameControllerAddMappingsFromFile("/data/gamecontrollerdb.txt");
@@ -582,6 +598,9 @@ int main(int argc, char *argv[]) {
         ChiakiControllerState prev_state;
         chiaki_controller_state_set_idle(&prev_state);
         unsigned int idle_ticks = 0;
+        Uint32 last_rumble_ms = 0;
+        uint16_t last_r_left = 0;
+        uint16_t last_r_right = 0;
 
         while (g_running) {
             chiaki_mutex_lock(&rt.mutex);
@@ -599,7 +618,13 @@ int main(int argc, char *argv[]) {
 
             pump_sdl_events(&active_in);
 
-            if (rumble_dirty) {
+            Uint32 now_ms = SDL_GetTicks();
+            if (!no_rumble && rumble_dirty &&
+                (r_left != last_r_left || r_right != last_r_right) &&
+                (now_ms - last_rumble_ms >= 40 || (r_left == 0 && r_right == 0))) {
+                last_rumble_ms = now_ms;
+                last_r_left = r_left;
+                last_r_right = r_right;
                 CHIAKI_LOGV(&log, "Rumble: left=%u right=%u dur=%u", r_left, r_right, r_dur);
                 int r_rc = 0;
                 if (active_in.gc) {
@@ -624,7 +649,7 @@ int main(int argc, char *argv[]) {
             ChiakiControllerState cur_state;
             read_sdl_controller_state(&active_in, &cur_state);
 
-            if (!chiaki_controller_state_equals(&cur_state, &prev_state) || idle_ticks >= 12) {
+            if (!chiaki_controller_state_equals(&cur_state, &prev_state) || idle_ticks >= 50) {
                 if (verbose && !chiaki_controller_state_equals(&cur_state, &prev_state)) {
                     CHIAKI_LOGV(&log, "Input buttons=0x%08x L2=%u R2=%u L=(%d,%d) R=(%d,%d)",
                                 cur_state.buttons, cur_state.l2_state, cur_state.r2_state,
@@ -637,7 +662,7 @@ int main(int argc, char *argv[]) {
                 idle_ticks++;
             }
 
-            SDL_Delay(4); // ~250 Hz controller polling
+            SDL_Delay(1); // ~1000 Hz controller polling
         }
 
         CHIAKI_LOGI(&log, "Stopping Remote Play session...");
