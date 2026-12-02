@@ -1,0 +1,35 @@
+services:
+  chiaki-controller:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: headless-chiaki-controller
+    restart: unless-stopped
+    network_mode: host
+    privileged: true
+    volumes:
+      - ./data:/data
+      - /dev/input:/dev/input
+      - /run/udev:/run/udev:ro
+    environment:
+      - CHIAKI_CONFIG=/data/config.json
+      - SDL_VIDEODRIVER=dummy
+      - SDL_AUDIODRIVER=dummy
+      # Optional: pin PS5 discovery/connection to a specific interface or IP
+      - CHIAKI_INTERFACE=eth0
+      # - CHIAKI_HOST=10.10.10.23
+
+  chiaki-auth:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles:
+      - setup
+    network_mode: host
+    stdin_open: true
+    tty: true
+    volumes:
+      - ./data:/data
+    environment:
+      - CHIAKI_CONFIG=/data/config.json
+    entrypoint: ["/usr/local/bin/chiaki-auth"]

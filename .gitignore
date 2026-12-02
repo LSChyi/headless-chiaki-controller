@@ -1,0 +1,6 @@
+build/
+data/
+third_party/
+*.o
+*.a
+.DS_Store
